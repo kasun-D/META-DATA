@@ -1,0 +1,363 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Adobe Stock Metadata Generator</title>
+<style>
+  :root{--bg:#f6f7f9;--card:#fff;--ink:#1b1f24;--mute:#6b7380;--line:#e3e6ea;--accent:#2563eb;--bad:#c0392b;--ok:#1a7f4b}
+  *{box-sizing:border-box}
+  body{margin:0;background:var(--bg);color:var(--ink);font:14px/1.45 system-ui,Segoe UI,sans-serif}
+  header{padding:18px 24px;background:var(--card);border-bottom:1px solid var(--line)}
+  h1{margin:0;font-size:18px} header p{margin:2px 0 0;color:var(--mute)}
+  main{max-width:1200px;margin:0 auto;padding:20px 24px 60px}
+  .card{background:var(--card);border:1px solid var(--line);border-radius:10px;padding:16px;margin-bottom:16px}
+  .grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:12px}
+  label{display:block;font-weight:600;font-size:12px;margin-bottom:4px;color:var(--mute);text-transform:uppercase;letter-spacing:.03em}
+  input,select,textarea{width:100%;padding:8px 10px;border:1px solid var(--line);border-radius:6px;font:inherit;background:#fff;color:inherit}
+  textarea{resize:vertical}
+  #drop{border:2px dashed #b9c0ca;border-radius:10px;padding:26px;text-align:center;color:var(--mute);cursor:pointer}
+  #drop.over{border-color:var(--accent);background:#eef4ff}
+  button{padding:9px 16px;border:1px solid var(--line);border-radius:6px;background:#fff;font:inherit;cursor:pointer}
+  button.primary{background:var(--accent);border-color:var(--accent);color:#fff}
+  button:disabled{opacity:.5;cursor:default}
+  .row{display:flex;gap:10px;flex-wrap:wrap;align-items:center;margin-top:12px}
+  .mute{color:var(--mute)} .small{font-size:12px}
+  progress{flex:1;min-width:160px;height:10px}
+  table{width:100%;border-collapse:collapse}
+  th,td{border-bottom:1px solid var(--line);padding:8px;vertical-align:top;text-align:left}
+  th{font-size:12px;color:var(--mute);text-transform:uppercase}
+  td img{width:72px;height:72px;object-fit:contain;background:#eee;border-radius:6px;display:block}
+  td .fn{font-size:12px;word-break:break-all;margin-top:4px;max-width:160px}
+  td textarea{min-height:54px}
+  .count{font-size:11px;color:var(--mute)} .count.bad{color:var(--bad);font-weight:700}
+  .status-ok{color:var(--ok)} .status-err{color:var(--bad)}
+  .badge{display:inline-block;padding:1px 7px;border-radius:10px;background:#eef1f5;font-size:11px}
+</style>
+</head>
+<body>
+<header>
+  <h1>Adobe Stock Metadata Generator</h1>
+  <p>Drop your images / vectors, get title + keywords + category as an Adobe Stock CSV. Uses your own Gemini or Grok API key.</p>
+</header>
+<main>
+
+<div class="card">
+  <div class="grid">
+    <div><label>AI provider</label>
+      <select id="provider"><option value="gemini">Gemini (free tier available)</option><option value="grok">Grok (xAI) - browser may block it</option></select></div>
+    <div><label>Model (editable)</label><input id="model" list="models"><datalist id="models"></datalist></div>
+    <div><label>API key</label><input id="apikey" type="password" placeholder="paste key (stays in this browser)"></div>
+    <div><label>Parallel requests / delay (sec)</label>
+      <div style="display:flex;gap:8px"><input id="conc" type="number" min="1" max="8" value="1"><input id="delay" type="number" min="0" step="0.5" value="4"></div></div>
+  </div>
+  <div class="grid" style="margin-top:12px">
+    <div><label>Hint for the AI (optional, applies to the whole batch)</label>
+      <input id="hint" placeholder="e.g. business roadmap infographic, flat vector, SaaS"></div>
+    <div><label>Always add keywords (comma separated)</label><input id="extra" placeholder="vector, infographic, template"></div>
+    <div><label>Banned words (comma separated)</label><input id="banned" placeholder="brand names, etc."></div>
+    <div><label>Filename in CSV</label>
+      <select id="ext"><option value="">Keep the file's own name</option><option value=".eps">Force .eps</option><option value=".ai">Force .ai</option><option value=".svg">Force .svg</option><option value=".jpg">Force .jpg</option><option value=".png">Force .png</option></select></div>
+  </div>
+  <p class="small mute" style="margin:10px 0 0">Free Gemini keys have low per-minute limits, so keep parallel = 1 and delay around 4-6 seconds. Raise them only on a paid key.
+  <b>EPS / AI</b> files are drawn inside your browser by Ghostscript (a ~15 MB engine downloads the first time). Your files never leave your computer; only a small preview image goes to the AI you choose.</p>
+</div>
+
+<div class="card">
+  <div id="drop">Drop files here or click to choose<br><span class="small">JPG, JPEG, PNG, SVG, EPS, AI, PDF</span></div>
+  <input id="picker" type="file" multiple hidden accept=".jpg,.jpeg,.png,.svg,.ai,.pdf,.eps">
+  <div class="row">
+    <button class="primary" id="go" disabled>Generate metadata</button>
+    <button id="stop" disabled>Stop</button>
+    <button id="retry" disabled>Retry failed</button>
+    <button id="csv" disabled>Download Adobe CSV</button>
+    <button id="clear">Clear all</button>
+    <progress id="bar" value="0" max="1"></progress><span id="stat" class="mute small"></span>
+  </div>
+</div>
+
+<div class="card" id="results" style="display:none;overflow-x:auto">
+  <table>
+    <thead><tr><th style="width:170px">File</th><th style="width:28%">Title</th><th>Keywords</th><th style="width:170px">Category</th><th style="width:80px">Status</th></tr></thead>
+    <tbody id="rows"></tbody>
+  </table>
+</div>
+</main>
+
+<script src="https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.min.js"></script>
+<script>
+const CATS={1:"Animals",2:"Buildings and Architecture",3:"Business",4:"Drinks",5:"The Environment",6:"States of Mind",7:"Food",8:"Graphic Resources",9:"Hobbies and Leisure",10:"Industry",11:"Landscapes",12:"Lifestyle",13:"People",14:"Plants and Flowers",15:"Culture and Religion",16:"Science",17:"Social Issues",18:"Sports",19:"Technology",20:"Transport",21:"Travel"};
+const MAX_KW=49, MAX_TITLE=200;
+const MODELS={gemini:["gemini-2.5-flash","gemini-2.5-flash-lite","gemini-2.5-pro"],grok:["grok-4","grok-4-fast","grok-2-vision-1212"]};
+const $=id=>document.getElementById(id);
+const store={get:k=>{try{return localStorage.getItem(k)||""}catch(e){return ""}},set:(k,v)=>{try{localStorage.setItem(k,v)}catch(e){}}};
+
+let items=[];      // {id, name, outName, previewFile, previewUrl, title, keywords[], cat, status, error}
+let running=false, stopFlag=false;
+
+// ---------- settings
+function fillModels(){
+  const p=$("provider").value;
+  $("models").innerHTML=MODELS[p].map(m=>`<option value="${m}">`).join("");
+  $("model").value=store.get("model_"+p)||MODELS[p][0];
+  $("apikey").value=store.get("key_"+p);
+}
+["hint","extra","banned"].forEach(k=>{$(k).value=store.get(k);$(k).addEventListener("input",()=>store.set(k,$(k).value))});
+$("provider").value=store.get("provider")||"gemini";
+$("provider").onchange=()=>{store.set("provider",$("provider").value);fillModels()};
+$("model").oninput=()=>store.set("model_"+$("provider").value,$("model").value);
+$("apikey").oninput=()=>store.set("key_"+$("provider").value,$("apikey").value);
+fillModels();
+
+
+// ---------- file intake
+const stem=n=>n.replace(/\.[^.]+$/,"");
+const ext=n=>(n.match(/\.[^.]+$/)||[""])[0].toLowerCase();
+const RASTER=[".jpg",".jpeg",".png"], RENDERABLE=[".svg",".ai",".pdf"], ALL=[...RASTER,...RENDERABLE,".eps"];
+
+function addFiles(list){
+  const groups={};
+  for(const f of list){ if(!ALL.includes(ext(f.name))) continue;
+    (groups[stem(f.name).toLowerCase()] ||= []).push(f); }
+  for(const g of Object.values(groups)){
+    const raster=g.find(f=>RASTER.includes(ext(f.name)));
+    const vector=g.find(f=>[".eps",".ai",".svg",".pdf"].includes(ext(f.name)));
+    const preview=raster || g.find(f=>RENDERABLE.includes(ext(f.name))) || g.find(f=>ext(f.name)===".eps");
+    const main=vector||raster;
+    if(items.some(i=>i.name===main.name)) continue;
+    items.push({id:crypto.randomUUID(),name:main.name,previewFile:preview||null,previewUrl:"",
+      title:"",keywords:[],cat:8,status:preview?"queued":"error",
+      error:preview?"":"EPS needs a same-name JPG/PNG preview"});
+  }
+  render();
+}
+const drop=$("drop");
+drop.onclick=()=>$("picker").click();
+$("picker").onchange=e=>{addFiles([...e.target.files]);e.target.value=""};
+drop.ondragover=e=>{e.preventDefault();drop.classList.add("over")};
+drop.ondragleave=()=>drop.classList.remove("over");
+drop.ondrop=e=>{e.preventDefault();drop.classList.remove("over");addFiles([...e.dataTransfer.files])};
+$("clear").onclick=()=>{if(running)return;items.forEach(i=>i.previewUrl&&URL.revokeObjectURL(i.previewUrl));items=[];render()};
+
+// ---------- image preparation (always returns JPEG base64, max 1024px)
+function loadImg(url){return new Promise((res,rej)=>{const im=new Image();im.onload=()=>res(im);im.onerror=()=>rej(new Error("cannot decode image"));im.src=url})}
+function toJpegB64(source,w,h){
+  const s=Math.min(1,1024/Math.max(w,h)); const c=document.createElement("canvas");
+  c.width=Math.max(1,Math.round(w*s)); c.height=Math.max(1,Math.round(h*s));
+  const x=c.getContext("2d"); x.fillStyle="#fff"; x.fillRect(0,0,c.width,c.height); x.drawImage(source,0,0,c.width,c.height);
+  return {b64:c.toDataURL("image/jpeg",0.88).split(",")[1], thumb:c.toDataURL("image/jpeg",0.6)};
+}
+// ---------- Ghostscript (WebAssembly) renders EPS / AI inside the browser
+const GS_BASE="https://cdn.jsdelivr.net/npm/@jspawn/ghostscript-wasm@0.0.2/";
+let gsFactory=null, gsWasm=null;
+async function gsLoad(){
+  if(gsFactory&&gsWasm) return;
+  $("stat").textContent="Loading Ghostscript engine (first time only, ~15 MB)...";
+  const [js,wasm]=await Promise.all([
+    fetch(GS_BASE+"gs.js").then(r=>{if(!r.ok)throw new Error("cannot download the Ghostscript engine");return r.text()}),
+    fetch(GS_BASE+"gs.wasm").then(r=>{if(!r.ok)throw new Error("cannot download the Ghostscript engine");return r.arrayBuffer()})]);
+  const url=URL.createObjectURL(new Blob([js],{type:"text/javascript"}));
+  try{ const mod=await import(url); gsFactory=mod.default||mod.Module; }
+  finally{ URL.revokeObjectURL(url) }
+  if(typeof gsFactory!=="function") throw new Error("Ghostscript engine did not load");
+  gsWasm=wasm;
+}
+function pickDpi(bytes){ // aim for ~1024 px on the longest side using the EPS BoundingBox
+  const head=new TextDecoder("latin1").decode(bytes.subarray(0,Math.min(bytes.length,60000)));
+  const m=head.match(/%%BoundingBox:\s*(-?\d+)\s+(-?\d+)\s+(-?\d+)\s+(-?\d+)/);
+  if(!m) return 96;
+  const big=Math.max(+m[3]-+m[1],+m[4]-+m[2]);
+  return big>0?Math.round(Math.min(300,Math.max(20,72*1024/big))):96;
+}
+async function gsRender(file){
+  await gsLoad();
+  const data=new Uint8Array(await file.arrayBuffer()), e=ext(file.name), logs=[];
+  // a fresh engine per file: Ghostscript's main() can only be called once per instance
+  const gs=await gsFactory({wasmBinary:gsWasm.slice(0),noInitialRun:true,locateFile:p=>GS_BASE+p,
+    print:t=>logs.push(t),printErr:t=>logs.push(t)});
+  const inPath="/tmp/in"+e, outPath="/tmp/out.png";
+  try{gs.FS.mkdir("/tmp")}catch(_){}
+  gs.FS.writeFile(inPath,data);
+  const args=["-q","-dNOPAUSE","-dBATCH","-dNOSAFER","-sDEVICE=png16m","-r"+pickDpi(data),
+    "-dTextAlphaBits=4","-dGraphicsAlphaBits=4","-dFirstPage=1","-dLastPage=1"];
+  if(e===".eps") args.push("-dEPSCrop");
+  args.push("-sOutputFile="+outPath,inPath);
+  try{gs.callMain(args)}catch(_){/* emscripten throws when main() exits */}
+  let out; try{out=gs.FS.readFile(outPath)}catch(_){
+    throw new Error("Ghostscript could not render this file"+(logs.length?": "+logs.slice(-2).join(" "):""));}
+  const url=URL.createObjectURL(new Blob([out],{type:"image/png"}));
+  try{const im=await loadImg(url); return toJpegB64(im,im.naturalWidth,im.naturalHeight)}
+  finally{URL.revokeObjectURL(url)}
+}
+async function prepare(file){
+  const e=ext(file.name);
+  if(e===".eps"||e===".ai") return gsRender(file);
+  if(e===".pdf"||e===".ai"){
+    if(!window.pdfjsLib) throw new Error("pdf.js not loaded (needs internet)");
+    pdfjsLib.GlobalWorkerOptions.workerSrc="https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.worker.min.js";
+    const pdf=await pdfjsLib.getDocument({data:await file.arrayBuffer()}).promise;
+    const page=await pdf.getPage(1); const vp0=page.getViewport({scale:1});
+    const sc=1024/Math.max(vp0.width,vp0.height); const vp=page.getViewport({scale:sc});
+    const c=document.createElement("canvas"); c.width=vp.width; c.height=vp.height;
+    const x=c.getContext("2d"); x.fillStyle="#fff"; x.fillRect(0,0,c.width,c.height);
+    await page.render({canvasContext:x,viewport:vp}).promise;
+    return toJpegB64(c,c.width,c.height);
+  }
+  if(e===".svg"){
+    let t=await file.text();
+    if(!/\swidth=/.test(t.slice(0,600))){ // give viewBox-only SVGs a size so the browser can rasterize them
+      t=t.replace(/<svg/,'<svg width="1024" height="1024"');
+    }
+    const url=URL.createObjectURL(new Blob([t],{type:"image/svg+xml"}));
+    try{const im=await loadImg(url); return toJpegB64(im,im.naturalWidth||1024,im.naturalHeight||1024)}
+    finally{URL.revokeObjectURL(url)}
+  }
+  const url=URL.createObjectURL(file);
+  try{const im=await loadImg(url); return toJpegB64(im,im.naturalWidth,im.naturalHeight)}
+  finally{URL.revokeObjectURL(url)}
+}
+
+// ---------- AI
+function buildPrompt(){
+  const hint=$("hint").value.trim();
+  const cats=Object.entries(CATS).map(([k,v])=>`  ${k} = ${v}`).join("\n");
+  return `You are an expert Adobe Stock metadata writer and SEO specialist.
+Look at the image and return ONLY a JSON object, no markdown:
+{"title": "...", "keywords": ["...", ...], "category": <number>}
+
+Rules:
+- title: one natural English sentence describing exactly what is visible, 60-150 characters, most important words first. No brand names, no quotes, no trailing period.
+- keywords: exactly ${MAX_KW} single words or short two-word terms ordered from most to least relevant (the first 10 matter most). Include subject, style, colors, mood, concepts and likely buyer uses (for example presentation, infographic, template, banner). If it is a vector or illustration include "vector" and "illustration". No duplicates, no brand names, no people names, nothing that is not visible or clearly implied.
+- category: the single best number from this list:
+${cats}
+${hint?`\nExtra context from the contributor about this batch: ${hint}\n`:""}`;
+}
+function endpoint(url){return url}
+async function callAI(b64){
+  const p=$("provider").value, model=$("model").value.trim(), key=$("apikey").value.trim(), prompt=buildPrompt();
+  let url,headers={"Content-Type":"application/json"},body;
+  if(p==="gemini"){
+    url=`https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent`;
+    headers["x-goog-api-key"]=key;
+    body={contents:[{parts:[{text:prompt},{inline_data:{mime_type:"image/jpeg",data:b64}}]}],
+          generationConfig:{temperature:0.3,responseMimeType:"application/json"}};
+  }else{
+    url="https://api.x.ai/v1/chat/completions"; headers["Authorization"]="Bearer "+key;
+    body={model,temperature:0.3,messages:[{role:"user",content:[
+      {type:"image_url",image_url:{url:"data:image/jpeg;base64,"+b64}},{type:"text",text:prompt}]}]};
+  }
+  const r=await fetch(endpoint(url),{method:"POST",headers,body:JSON.stringify(body)});
+  const txt=await r.text(); let j; try{j=JSON.parse(txt)}catch(e){j=null}
+  if(!r.ok){const e=new Error((j&&(j.error?.message||j.error))||txt.slice(0,200)||("HTTP "+r.status)); e.status=r.status; throw e}
+  const out=p==="gemini"? j.candidates?.[0]?.content?.parts?.map(x=>x.text).join("") : j.choices?.[0]?.message?.content;
+  if(!out) throw new Error("empty response (possibly blocked by safety filter)");
+  return out;
+}
+function parseJSON(t){
+  t=t.trim().replace(/^```(?:json)?/i,"").replace(/```$/,"").trim();
+  const m=t.match(/\{[\s\S]*\}/); return JSON.parse(m?m[0]:t);
+}
+function cleanMeta(d){
+  let title=String(d.title||"").replace(/\s+/g," ").trim().replace(/^"|"$/g,"").replace(/\.$/,"");
+  if(title.length>MAX_TITLE) title=title.slice(0,MAX_TITLE).replace(/\s+\S*$/,"");
+  const banned=$("banned").value.toLowerCase().split(",").map(s=>s.trim()).filter(Boolean);
+  const extra=$("extra").value.toLowerCase().split(",").map(s=>s.trim()).filter(Boolean);
+  let raw=Array.isArray(d.keywords)?d.keywords:String(d.keywords||"").split(",");
+  const seen=new Set(), kws=[];
+  for(let k of [...raw,...extra]){
+    k=String(k).toLowerCase().replace(/[^\p{L}\p{N}\s-]/gu,"").trim();
+    if(k.length<2||seen.has(k)||banned.some(b=>k.includes(b))) continue;
+    seen.add(k); kws.push(k);
+  }
+  if(banned.length) title=title.split(" ").filter(w=>!banned.includes(w.toLowerCase())).join(" ");
+  let cat=parseInt(d.category,10); if(!CATS[cat]) cat=8;
+  return {title,keywords:kws.slice(0,MAX_KW),cat};
+}
+const sleep=ms=>new Promise(r=>setTimeout(r,ms));
+async function processItem(it){
+  it.status="working"; it.error=""; render();
+  try{
+    const {b64,thumb}=await prepare(it.previewFile); it.previewUrl=thumb;
+    let lastErr;
+    for(let a=0;a<4;a++){
+      try{ const m=cleanMeta(parseJSON(await callAI(b64))); Object.assign(it,m); it.status="done"; lastErr=null; break; }
+      catch(e){ lastErr=e; if(e.status===400||e.status===401||e.status===403||e.status===404) break;
+        await sleep(e.status===429?(8000*(a+1)):(2000*(a+1))); }
+    }
+    if(lastErr) throw lastErr;
+  }catch(e){ it.status="error"; it.error=e.message||String(e);
+    if(/failed to fetch|networkerror/i.test(it.error)) it.error="Network/CORS error - check internet and key; Grok often blocks browser calls, use Gemini."; }
+  render();
+}
+async function run(only){
+  if(running) return;
+  if(!$("apikey").value.trim()){alert("Paste your API key first.");return}
+  running=true; stopFlag=false; setButtons();
+  const queue=items.filter(i=>only?i.status==="error"&&i.previewFile:i.status==="queued");
+  queue.forEach(i=>{if(i.status==="error")i.status="queued"});
+  const conc=Math.max(1,Math.min(8,+$("conc").value||1)), delay=Math.max(0,+$("delay").value||0)*1000;
+  let idx=0;
+  async function worker(){
+    while(!stopFlag&&idx<queue.length){ const it=queue[idx++]; await processItem(it); if(delay) await sleep(delay); }
+  }
+  await Promise.all(Array.from({length:conc},worker));
+  running=false; setButtons(); render();
+}
+$("go").onclick=()=>run(false);
+$("retry").onclick=()=>run(true);
+$("stop").onclick=()=>{stopFlag=true};
+
+// ---------- CSV
+function outName(it){
+  const f=$("ext").value; return f? stem(it.name)+f : it.name;
+}
+const q=s=>'"'+String(s).replace(/"/g,'""')+'"';
+$("csv").onclick=()=>{
+  const rows=items.filter(i=>i.status==="done");
+  const lines=["Filename,Title,Keywords,Category,Releases",
+    ...rows.map(i=>[q(outName(i)),q(i.title),q(i.keywords.join(", ")),q(i.cat),q("")].join(","))];
+  const blob=new Blob(["﻿"+lines.join("\r\n")+"\r\n"],{type:"text/csv;charset=utf-8"});
+  const a=document.createElement("a"); a.href=URL.createObjectURL(blob); a.download="Adobe_Stock_CSV.csv"; a.click();
+  setTimeout(()=>URL.revokeObjectURL(a.href),2000);
+};
+
+// ---------- UI
+function setButtons(){
+  const queued=items.some(i=>i.status==="queued"), failed=items.some(i=>i.status==="error"&&i.previewFile), done=items.some(i=>i.status==="done");
+  $("go").disabled=running||!queued; $("retry").disabled=running||!failed;
+  $("stop").disabled=!running; $("csv").disabled=!done;
+  const nd=items.filter(i=>i.status==="done").length, ne=items.filter(i=>i.status==="error").length;
+  $("bar").max=items.length||1; $("bar").value=nd+ne;
+  $("stat").textContent=items.length?`${nd} done, ${ne} failed, ${items.length} total`:"";
+}
+const esc=s=>String(s).replace(/[&<>"]/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]));
+function render(){
+  setButtons();
+  $("results").style.display=items.length?"block":"none";
+  // do not rebuild rows while the user is typing in one
+  if(document.activeElement&&document.activeElement.closest&&document.activeElement.closest("#rows")&&!running) return;
+  $("rows").innerHTML=items.map(it=>{
+    const kwN=it.keywords.length, tl=it.title.length;
+    const st=it.status==="done"?'<span class="status-ok">done</span>':it.status==="error"?`<span class="status-err" title="${esc(it.error)}">failed</span><div class="small mute">${esc(it.error).slice(0,90)}</div>`:`<span class="badge">${it.status}</span>`;
+    return `<tr data-id="${it.id}">
+      <td>${it.previewUrl?`<img src="${it.previewUrl}">`:'<div style="width:72px;height:72px;background:#eee;border-radius:6px"></div>'}<div class="fn">${esc(outName(it))}</div></td>
+      <td><textarea data-f="title">${esc(it.title)}</textarea><div class="count ${tl>MAX_TITLE?"bad":""}">${tl}/${MAX_TITLE}</div></td>
+      <td><textarea data-f="kw" style="min-height:96px">${esc(it.keywords.join(", "))}</textarea><div class="count ${kwN>MAX_KW||(kwN&&kwN<8)?"bad":""}">${kwN}/${MAX_KW}</div></td>
+      <td><select data-f="cat">${Object.entries(CATS).map(([k,v])=>`<option value="${k}" ${+k===it.cat?"selected":""}>${k} - ${v}</option>`).join("")}</select></td>
+      <td>${st}</td></tr>`}).join("");
+}
+$("rows").addEventListener("input",e=>{
+  const tr=e.target.closest("tr"); const it=items.find(i=>i.id===tr.dataset.id); if(!it) return;
+  const f=e.target.dataset.f;
+  if(f==="title") it.title=e.target.value;
+  if(f==="kw") it.keywords=e.target.value.split(",").map(s=>s.trim()).filter(Boolean);
+  if(f==="cat") it.cat=+e.target.value;
+  const cs=tr.querySelectorAll(".count");
+  if(cs[0]){cs[0].textContent=`${it.title.length}/${MAX_TITLE}`;cs[0].classList.toggle("bad",it.title.length>MAX_TITLE)}
+  if(cs[1]){cs[1].textContent=`${it.keywords.length}/${MAX_KW}`;cs[1].classList.toggle("bad",it.keywords.length>MAX_KW)}
+});
+$("ext").onchange=render;
+render();
+</script>
+</body>
+</html>

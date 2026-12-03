@@ -27,7 +27,7 @@
   table{width:100%;border-collapse:collapse}
   th,td{border-bottom:1px solid var(--line);padding:8px;vertical-align:top;text-align:left}
   th{font-size:12px;color:var(--mute);text-transform:uppercase}
-  td img{width:96px;height:96px;object-fit:contain;background:#eee;border-radius:6px;display:block;cursor:zoom-in}
+  td img{width:96px;height:96px;object-fit:contain;background:#fff;border:1px solid var(--line);border-radius:6px;display:block;cursor:zoom-in}
   .ph{width:96px;height:96px;background:#eee;border-radius:6px;display:flex;align-items:center;justify-content:center;font-size:11px;color:var(--mute);text-align:center;padding:4px}
   #lb{display:none;position:fixed;inset:0;background:rgba(0,0,0,.82);z-index:9;align-items:center;justify-content:center;cursor:zoom-out}
   #lb img{max-width:92vw;max-height:92vh;background:#fff;border-radius:8px}
@@ -42,7 +42,7 @@
 </head>
 <body>
 <header>
-  <h1>Adobe Stock Metadata Generator <span class="badge" id="ver">v3</span></h1>
+  <h1>Adobe Stock Metadata Generator <span class="badge" id="ver">v4</span></h1>
   <p>Drop your images / vectors, get title + keywords + category as an Adobe Stock CSV. Uses your own Gemini or Grok API key.</p>
 </header>
 <main>
@@ -51,7 +51,7 @@
   <div class="grid">
     <div><label>AI provider</label>
       <select id="provider"><option value="gemini">Gemini (free tier available)</option><option value="grok">Grok (xAI) - browser may block it</option></select></div>
-    <div><label>Model (editable)</label><input id="model" list="models"><datalist id="models"></datalist></div>
+    <div><label>Model (editable)</label><div style="display:flex;gap:8px"><input id="model" list="models"><button id="lm" type="button" title="Ask the provider which models your key can use">List models</button></div><datalist id="models"></datalist></div>
     <div><label>API key</label><input id="apikey" type="password" placeholder="paste key (stays in this browser)"></div>
     <div><label>Parallel requests / delay (sec)</label>
       <div style="display:flex;gap:8px"><input id="conc" type="number" min="1" max="8" value="1"><input id="delay" type="number" min="0" step="0.5" value="4"></div></div>
@@ -99,7 +99,7 @@
 <script>
 const CATS={1:"Animals",2:"Buildings and Architecture",3:"Business",4:"Drinks",5:"The Environment",6:"States of Mind",7:"Food",8:"Graphic Resources",9:"Hobbies and Leisure",10:"Industry",11:"Landscapes",12:"Lifestyle",13:"People",14:"Plants and Flowers",15:"Culture and Religion",16:"Science",17:"Social Issues",18:"Sports",19:"Technology",20:"Transport",21:"Travel"};
 const MAX_KW=49, MAX_TITLE=200;
-const MODELS={gemini:["gemini-2.5-flash","gemini-2.5-flash-lite","gemini-2.5-pro"],grok:["grok-4","grok-4-fast","grok-2-vision-1212"]};
+const MODELS={gemini:["gemini-3.5-flash-lite","gemini-flash-latest","gemini-flash-lite-latest"],grok:["grok-4","grok-4-fast","grok-2-vision-1212"]};
 const $=id=>document.getElementById(id);
 function log(m){const el=$("log"),t=new Date().toLocaleTimeString();el.textContent+="["+t+"] "+m+"\n";el.scrollTop=el.scrollHeight;console.log(m)}
 window.addEventListener("error",e=>log("Page error: "+e.message));
@@ -113,13 +113,13 @@ let running=false, stopFlag=false;
 function fillModels(){
   const p=$("provider").value;
   $("models").innerHTML=MODELS[p].map(m=>`<option value="${m}">`).join("");
-  $("model").value=store.get("model_"+p)||MODELS[p][0];
+  $("model").value=store.get("model3_"+p)||MODELS[p][0];
   $("apikey").value=store.get("key_"+p);
 }
 ["hint","extra","banned"].forEach(k=>{$(k).value=store.get(k);$(k).addEventListener("input",()=>store.set(k,$(k).value))});
 $("provider").value=store.get("provider")||"gemini";
 $("provider").onchange=()=>{store.set("provider",$("provider").value);fillModels()};
-$("model").oninput=()=>store.set("model_"+$("provider").value,$("model").value);
+$("model").oninput=()=>store.set("model3_"+$("provider").value,$("model").value);
 $("apikey").oninput=()=>store.set("key_"+$("provider").value,$("apikey").value);
 fillModels();
 
@@ -278,6 +278,35 @@ async function prepare(file){
   finally{URL.revokeObjectURL(url)}
 }
 
+const BAD_MODELS=new Set();
+// ---------- model list (models get retired; ask the provider what this key can use)
+$("lm").onclick=async()=>{
+  const key=$("apikey").value.trim(), p=$("provider").value;
+  if(!key){alert("Paste your API key first.");return}
+  $("lm").disabled=true; $("lm").textContent="Loading...";
+  try{
+    const r=p==="gemini"
+      ? await fetch("https://generativelanguage.googleapis.com/v1beta/models?pageSize=200",{headers:{"x-goog-api-key":key}})
+      : await fetch("https://api.x.ai/v1/models",{headers:{"Authorization":"Bearer "+key}});
+    const j=await r.json(); if(!r.ok) throw new Error(j.error?.message||j.error||("HTTP "+r.status));
+    let names=p==="gemini"
+      ? (j.models||[]).filter(m=>(m.supportedGenerationMethods||[]).includes("generateContent")).map(m=>m.name.replace(/^models\//,""))
+      : (j.data||[]).map(m=>m.id);
+    names=names.filter(n=>!/tts|image|embed|live|audio|veo|imagen|aqa|robot|computer|native/i.test(n));
+    if(!names.length) throw new Error("no usable models returned");
+    names.sort((a,b)=>(/lite/.test(b)-/lite/.test(a))||a.localeCompare(b)); // cheapest first
+    $("models").innerHTML=names.map(m=>`<option value="${m}">`).join("");
+    log("Models for this key: "+names.join(", "));
+    const cur=$("model").value.trim();
+    if(!names.includes(cur)||BAD_MODELS.has(cur)){ // current model is unknown or was rejected: switch to the best one left
+      const pick=names.find(n=>!BAD_MODELS.has(n))||names[0];
+      $("model").value=pick; store.set("model3_"+p,pick); log("Model switched to "+pick);
+    }
+    $("lm").textContent="Found "+names.length;
+  }catch(e){ log("List models failed: "+e.message); alert("Could not list models: "+e.message); $("lm").textContent="List models"; }
+  $("lm").disabled=false;
+};
+
 // ---------- AI
 function buildPrompt(){
   const hint=$("hint").value.trim();
@@ -375,6 +404,7 @@ async function processItem(it){
     log("AI: done "+it.name);
   }catch(e){ it.status="error"; it.error=e.message||String(e);
     if(/failed to fetch|networkerror/i.test(it.error)) it.error="Network/CORS error - check internet and key; Grok often blocks browser calls, use Gemini.";
+    if(/no longer available|not found|not supported|deprecated/i.test(it.error)){ BAD_MODELS.add($("model").value.trim()); it.error+=" -> Click 'List models' and pick another model, then 'Retry failed'."; }
     log(`AI: FAILED ${it.name}: ${it.error}`); }
   render();
 }
@@ -432,7 +462,7 @@ function render(){
   $("rows").innerHTML=items.map(it=>{
     const kwN=it.keywords.length, tl=it.title.length;
     const STAGE={loading:"making preview...",queued:"preview ready",working:"asking AI..."};
-    const st=it.status==="done"?'<span class="status-ok">done</span>':it.status==="error"?`<span class="status-err" title="${esc(it.error)}">failed</span><div class="small mute">${esc(it.error).slice(0,160)}</div>`:`<span class="badge">${STAGE[it.status]||it.status}</span>`;
+    const st=it.status==="done"?'<span class="status-ok">done</span>':it.status==="error"?`<span class="status-err" title="${esc(it.error)}">failed</span><div class="small mute">${esc(it.error).slice(0,260)}</div>`:`<span class="badge">${STAGE[it.status]||it.status}</span>`;
     return `<tr data-id="${it.id}">
       <td>${it.previewUrl?`<img src="${it.previewUrl}" title="Click to enlarge" onclick="showBig('${it.id}')">`:`<div class="ph">${it.status==="error"?"no preview":"making preview..."}</div>`}<div class="fn">${esc(outName(it))}</div></td>
       <td><textarea data-f="title">${esc(it.title)}</textarea><div class="count ${tl>MAX_TITLE?"bad":""}">${tl}/${MAX_TITLE}</div></td>

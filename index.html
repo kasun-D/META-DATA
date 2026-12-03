@@ -156,10 +156,20 @@ async function gsLoad(){
   const [js,wasm]=await Promise.all([
     fetch(GS_BASE+"gs.js").then(r=>{if(!r.ok)throw new Error("cannot download the Ghostscript engine");return r.text()}),
     fetch(GS_BASE+"gs.wasm").then(r=>{if(!r.ok)throw new Error("cannot download the Ghostscript engine");return r.arrayBuffer()})]);
-  const url=URL.createObjectURL(new Blob([js],{type:"text/javascript"}));
-  try{ const mod=await import(url); gsFactory=mod.default||mod.Module; }
-  finally{ URL.revokeObjectURL(url) }
-  if(typeof gsFactory!=="function") throw new Error("Ghostscript engine did not load");
+  // The engine may be a classic script (var Module / module.exports) or an ES module: support both.
+  let factory=null;
+  try{
+    const m={exports:{}};
+    const r=new Function("module","exports","require","define",js+"\n;return (typeof Module!=='undefined'?Module:undefined);")(m,m.exports,undefined,undefined);
+    factory=(typeof m.exports==="function"?m.exports:(m.exports&&m.exports.default))||r;
+  }catch(err){ if(!(err instanceof SyntaxError)) throw err; }
+  if(typeof factory!=="function"){
+    const url=URL.createObjectURL(new Blob([js],{type:"text/javascript"}));
+    try{ const mod=await import(url); factory=mod.default||mod.Module; }
+    finally{ URL.revokeObjectURL(url) }
+  }
+  if(typeof factory!=="function") throw new Error("Ghostscript engine did not load (unknown format)");
+  gsFactory=factory;
   gsWasm=wasm;
 }
 function pickDpi(bytes){ // aim for ~1024 px on the longest side using the EPS BoundingBox

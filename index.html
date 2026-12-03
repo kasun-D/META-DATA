@@ -27,7 +27,12 @@
   table{width:100%;border-collapse:collapse}
   th,td{border-bottom:1px solid var(--line);padding:8px;vertical-align:top;text-align:left}
   th{font-size:12px;color:var(--mute);text-transform:uppercase}
-  td img{width:72px;height:72px;object-fit:contain;background:#eee;border-radius:6px;display:block}
+  td img{width:96px;height:96px;object-fit:contain;background:#eee;border-radius:6px;display:block;cursor:zoom-in}
+  .ph{width:96px;height:96px;background:#eee;border-radius:6px;display:flex;align-items:center;justify-content:center;font-size:11px;color:var(--mute);text-align:center;padding:4px}
+  #lb{display:none;position:fixed;inset:0;background:rgba(0,0,0,.82);z-index:9;align-items:center;justify-content:center;cursor:zoom-out}
+  #lb img{max-width:92vw;max-height:92vh;background:#fff;border-radius:8px}
+  #log{margin:8px 0 0;max-height:260px;overflow:auto;background:#111;color:#cfe;padding:10px;border-radius:6px;font:12px/1.4 monospace;white-space:pre-wrap}
+  details summary{cursor:pointer;font-weight:600}
   td .fn{font-size:12px;word-break:break-all;margin-top:4px;max-width:160px}
   td textarea{min-height:54px}
   .count{font-size:11px;color:var(--mute)} .count.bad{color:var(--bad);font-weight:700}
@@ -37,7 +42,7 @@
 </head>
 <body>
 <header>
-  <h1>Adobe Stock Metadata Generator</h1>
+  <h1>Adobe Stock Metadata Generator <span class="badge" id="ver">v3</span></h1>
   <p>Drop your images / vectors, get title + keywords + category as an Adobe Stock CSV. Uses your own Gemini or Grok API key.</p>
 </header>
 <main>
@@ -74,11 +79,17 @@
     <button id="clear">Clear all</button>
     <progress id="bar" value="0" max="1"></progress><span id="stat" class="mute small"></span>
   </div>
+  <div class="row" id="prow" style="display:none"><span class="small mute" style="min-width:60px">Previews</span>
+    <progress id="pbar" value="0" max="1"></progress><span id="pstat" class="small mute"></span></div>
+  <div id="engine" class="small mute" style="margin-top:6px"></div>
 </div>
+
+<details class="card" id="logbox"><summary>Activity log (open this if something fails)</summary><pre id="log"></pre></details>
+<div id="lb" onclick="this.style.display='none'"><img id="lbimg" alt=""></div>
 
 <div class="card" id="results" style="display:none;overflow-x:auto">
   <table>
-    <thead><tr><th style="width:170px">File</th><th style="width:28%">Title</th><th>Keywords</th><th style="width:170px">Category</th><th style="width:80px">Status</th></tr></thead>
+    <thead><tr><th style="width:190px">File</th><th style="width:28%">Title</th><th>Keywords</th><th style="width:170px">Category</th><th style="width:80px">Status</th></tr></thead>
     <tbody id="rows"></tbody>
   </table>
 </div>
@@ -90,6 +101,9 @@ const CATS={1:"Animals",2:"Buildings and Architecture",3:"Business",4:"Drinks",5
 const MAX_KW=49, MAX_TITLE=200;
 const MODELS={gemini:["gemini-2.5-flash","gemini-2.5-flash-lite","gemini-2.5-pro"],grok:["grok-4","grok-4-fast","grok-2-vision-1212"]};
 const $=id=>document.getElementById(id);
+function log(m){const el=$("log"),t=new Date().toLocaleTimeString();el.textContent+="["+t+"] "+m+"\n";el.scrollTop=el.scrollHeight;console.log(m)}
+window.addEventListener("error",e=>log("Page error: "+e.message));
+window.addEventListener("unhandledrejection",e=>log("Unhandled: "+(e.reason&&e.reason.message||e.reason)));
 const store={get:k=>{try{return localStorage.getItem(k)||""}catch(e){return ""}},set:(k,v)=>{try{localStorage.setItem(k,v)}catch(e){}}};
 
 let items=[];      // {id, name, outName, previewFile, previewUrl, title, keywords[], cat, status, error}
@@ -125,11 +139,11 @@ function addFiles(list){
     const preview=raster || g.find(f=>RENDERABLE.includes(ext(f.name))) || g.find(f=>ext(f.name)===".eps");
     const main=vector||raster;
     if(items.some(i=>i.name===main.name)) continue;
-    items.push({id:crypto.randomUUID(),name:main.name,previewFile:preview||null,previewUrl:"",
-      title:"",keywords:[],cat:8,status:preview?"queued":"error",
-      error:preview?"":"EPS needs a same-name JPG/PNG preview"});
+    items.push({id:crypto.randomUUID(),name:main.name,previewFile:preview,previewUrl:"",b64:"",pp:null,
+      title:"",keywords:[],cat:8,status:"loading",error:""});
+    log(`Added ${main.name} (${Math.round(main.size/1024)} KB)`);
   }
-  render();
+  render(); startPreviews();
 }
 const drop=$("drop");
 drop.onclick=()=>$("picker").click();
@@ -148,29 +162,60 @@ function toJpegB64(source,w,h){
   return {b64:c.toDataURL("image/jpeg",0.88).split(",")[1], thumb:c.toDataURL("image/jpeg",0.6)};
 }
 // ---------- Ghostscript (WebAssembly) renders EPS / AI inside the browser
-const GS_BASE="https://cdn.jsdelivr.net/npm/@jspawn/ghostscript-wasm@0.0.2/";
-let gsFactory=null, gsWasm=null;
-async function gsLoad(){
-  if(gsFactory&&gsWasm) return;
-  $("stat").textContent="Loading Ghostscript engine (first time only, ~15 MB)...";
-  const [js,wasm]=await Promise.all([
-    fetch(GS_BASE+"gs.js").then(r=>{if(!r.ok)throw new Error("cannot download the Ghostscript engine");return r.text()}),
-    fetch(GS_BASE+"gs.wasm").then(r=>{if(!r.ok)throw new Error("cannot download the Ghostscript engine");return r.arrayBuffer()})]);
-  // The engine may be a classic script (var Module / module.exports) or an ES module: support both.
-  let factory=null;
-  try{
+const GS_SOURCES=[
+  "https://cdn.jsdelivr.net/npm/@jspawn/ghostscript-wasm@0.0.2/",
+  "https://cdn.jsdelivr.net/npm/@okathira/ghostpdl-wasm@1.1.0/",
+  "https://unpkg.com/@jspawn/ghostscript-wasm@0.0.2/"];
+const GS={factory:null,wasm:null,base:"",loading:null};
+function gsOpts(logs){
+  return {wasmBinary:GS.wasm.slice(0),noInitialRun:true,locateFile:p=>GS.base+p,
+    print:t=>logs.push(String(t)),printErr:t=>logs.push(String(t))};
+}
+async function findFactory(js){
+  const cands=[];
+  try{ // classic script or CommonJS-style bundle
     const m={exports:{}};
     const r=new Function("module","exports","require","define",js+"\n;return (typeof Module!=='undefined'?Module:undefined);")(m,m.exports,undefined,undefined);
-    factory=(typeof m.exports==="function"?m.exports:(m.exports&&m.exports.default))||r;
-  }catch(err){ if(!(err instanceof SyntaxError)) throw err; }
-  if(typeof factory!=="function"){
-    const url=URL.createObjectURL(new Blob([js],{type:"text/javascript"}));
-    try{ const mod=await import(url); factory=mod.default||mod.Module; }
-    finally{ URL.revokeObjectURL(url) }
+    const x=m.exports; cands.push(x,x&&x.default,x&&x.Module,r);
+    if(x&&typeof x==="object") cands.push(...Object.values(x));
+  }catch(err){ if(!(err instanceof SyntaxError)) log("Engine: script threw: "+err.message); }
+  const f=cands.find(c=>typeof c==="function"); if(f) return f;
+  const url=URL.createObjectURL(new Blob([js],{type:"text/javascript"})); // ES module
+  try{ const mod=await import(url); return mod.default||mod.Module||Object.values(mod).find(v=>typeof v==="function"); }
+  catch(err){ log("Engine: ES-module load failed: "+err.message); }
+  finally{ URL.revokeObjectURL(url); }
+  return null;
+}
+function gsLoad(){
+  if(!GS.loading) GS.loading=gsLoadReal().catch(e=>{GS.loading=null;throw e});
+  return GS.loading;
+}
+async function gsLoadReal(){
+  const errs=[];
+  for(const base of GS_SOURCES){
+    try{
+      $("engine").textContent="Downloading Ghostscript engine (first time only, ~15 MB)...";
+      log("Engine: downloading from "+base);
+      const [js,wasm]=await Promise.all([
+        fetch(base+"gs.js").then(r=>{if(!r.ok)throw new Error("gs.js HTTP "+r.status);return r.text()}),
+        fetch(base+"gs.wasm").then(r=>{if(!r.ok)throw new Error("gs.wasm HTTP "+r.status);return r.arrayBuffer()})]);
+      log(`Engine: downloaded gs.js (${js.length} chars) and gs.wasm (${wasm.byteLength} bytes)`);
+      const factory=await findFactory(js);
+      if(typeof factory!=="function"){
+        log("Engine: format not recognised, script starts with: "+js.slice(0,150).replace(/\s+/g," "));
+        throw new Error("unknown engine format");
+      }
+      GS.factory=factory; GS.wasm=wasm; GS.base=base;
+      const probe=await factory(gsOpts([]));
+      if(!probe||!probe.FS||typeof probe.callMain!=="function") throw new Error("engine started but has no FS/callMain");
+      log("Engine: ready"); $("engine").textContent="Ghostscript engine ready"; return;
+    }catch(e){
+      errs.push(base+" -> "+(e&&e.message||e)); log("Engine failed: "+(e&&e.message||e));
+      GS.factory=null; GS.wasm=null;
+    }
   }
-  if(typeof factory!=="function") throw new Error("Ghostscript engine did not load (unknown format)");
-  gsFactory=factory;
-  gsWasm=wasm;
+  $("logbox").open=true; $("engine").textContent="Ghostscript engine failed to load (see activity log below)";
+  throw new Error("Ghostscript engine did not load: "+errs.join(" | "));
 }
 function pickDpi(bytes){ // aim for ~1024 px on the longest side using the EPS BoundingBox
   const head=new TextDecoder("latin1").decode(bytes.subarray(0,Math.min(bytes.length,60000)));
@@ -182,37 +227,43 @@ function pickDpi(bytes){ // aim for ~1024 px on the longest side using the EPS B
 async function gsRender(file){
   await gsLoad();
   const data=new Uint8Array(await file.arrayBuffer()), e=ext(file.name), logs=[];
-  // a fresh engine per file: Ghostscript's main() can only be called once per instance
-  const gs=await gsFactory({wasmBinary:gsWasm.slice(0),noInitialRun:true,locateFile:p=>GS_BASE+p,
-    print:t=>logs.push(t),printErr:t=>logs.push(t)});
+  const inst=await GS.factory(gsOpts(logs)); // fresh instance per file
   const inPath="/tmp/in"+e, outPath="/tmp/out.png";
-  try{gs.FS.mkdir("/tmp")}catch(_){}
-  gs.FS.writeFile(inPath,data);
+  try{inst.FS.mkdir("/tmp")}catch(_){}
+  inst.FS.writeFile(inPath,data);
   const args=["-q","-dNOPAUSE","-dBATCH","-dNOSAFER","-sDEVICE=png16m","-r"+pickDpi(data),
     "-dTextAlphaBits=4","-dGraphicsAlphaBits=4","-dFirstPage=1","-dLastPage=1"];
   if(e===".eps") args.push("-dEPSCrop");
   args.push("-sOutputFile="+outPath,inPath);
-  try{gs.callMain(args)}catch(_){/* emscripten throws when main() exits */}
-  let out; try{out=gs.FS.readFile(outPath)}catch(_){
-    throw new Error("Ghostscript could not render this file"+(logs.length?": "+logs.slice(-2).join(" "):""));}
+  try{ await inst.callMain(args); }   // callMain may be async and/or throw an exit status
+  catch(err){ const msg=String(err&&(err.message||err.name)||err); if(!/exit/i.test(msg)) logs.push(msg); }
+  let out; try{out=inst.FS.readFile(outPath)}catch(_){
+    log("Ghostscript output for "+file.name+": "+logs.join(" | ").slice(0,400));
+    throw new Error("Ghostscript could not render this file"+(logs.length?": "+logs.slice(-2).join(" "):""));
+  }
   const url=URL.createObjectURL(new Blob([out],{type:"image/png"}));
   try{const im=await loadImg(url); return toJpegB64(im,im.naturalWidth,im.naturalHeight)}
   finally{URL.revokeObjectURL(url)}
 }
+async function pdfPrepare(file){
+  if(!window.pdfjsLib) throw new Error("pdf.js not loaded (needs internet)");
+  pdfjsLib.GlobalWorkerOptions.workerSrc="https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.worker.min.js";
+  const pdf=await pdfjsLib.getDocument({data:await file.arrayBuffer()}).promise;
+  const page=await pdf.getPage(1); const vp0=page.getViewport({scale:1});
+  const sc=1024/Math.max(vp0.width,vp0.height); const vp=page.getViewport({scale:sc});
+  const c=document.createElement("canvas"); c.width=vp.width; c.height=vp.height;
+  const x=c.getContext("2d"); x.fillStyle="#fff"; x.fillRect(0,0,c.width,c.height);
+  await page.render({canvasContext:x,viewport:vp}).promise;
+  return toJpegB64(c,c.width,c.height);
+}
 async function prepare(file){
   const e=ext(file.name);
-  if(e===".eps"||e===".ai") return gsRender(file);
-  if(e===".pdf"||e===".ai"){
-    if(!window.pdfjsLib) throw new Error("pdf.js not loaded (needs internet)");
-    pdfjsLib.GlobalWorkerOptions.workerSrc="https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.worker.min.js";
-    const pdf=await pdfjsLib.getDocument({data:await file.arrayBuffer()}).promise;
-    const page=await pdf.getPage(1); const vp0=page.getViewport({scale:1});
-    const sc=1024/Math.max(vp0.width,vp0.height); const vp=page.getViewport({scale:sc});
-    const c=document.createElement("canvas"); c.width=vp.width; c.height=vp.height;
-    const x=c.getContext("2d"); x.fillStyle="#fff"; x.fillRect(0,0,c.width,c.height);
-    await page.render({canvasContext:x,viewport:vp}).promise;
-    return toJpegB64(c,c.width,c.height);
+  if(e===".eps") return gsRender(file);
+  if(e===".ai"){
+    try{ return await gsRender(file); }
+    catch(err){ log("Ghostscript failed for "+file.name+" ("+err.message+"), trying the PDF reader..."); return await pdfPrepare(file); }
   }
+  if(e===".pdf") return pdfPrepare(file);
   if(e===".svg"){
     let t=await file.text();
     if(!/\swidth=/.test(t.slice(0,600))){ // give viewBox-only SVGs a size so the browser can rasterize them
@@ -284,27 +335,55 @@ function cleanMeta(d){
   return {title,keywords:kws.slice(0,MAX_KW),cat};
 }
 const sleep=ms=>new Promise(r=>setTimeout(r,ms));
-async function processItem(it){
-  it.status="working"; it.error=""; render();
+// previews are made one by one as soon as files are added, so you can see them before spending any AI calls
+let previewing=false;
+function ensurePreview(it){ return it.pp||(it.pp=makePreview(it)); }
+async function makePreview(it){
+  it.status="loading"; it.error=""; render();
+  const t0=performance.now();
   try{
-    const {b64,thumb}=await prepare(it.previewFile); it.previewUrl=thumb;
+    const {b64,thumb}=await prepare(it.previewFile);
+    it.b64=b64; it.previewUrl=thumb; it.status="queued";
+    log(`Preview ready: ${it.name} (${Math.round(performance.now()-t0)} ms)`);
+  }catch(e){
+    it.status="error"; it.error=e.message||String(e); it.pp=null;
+    log(`Preview FAILED: ${it.name}: ${it.error}`);
+  }
+  render();
+}
+async function startPreviews(){
+  if(previewing) return; previewing=true;
+  try{ let it; while((it=items.find(i=>i.status==="loading"&&!i.pp))) await ensurePreview(it); }
+  finally{ previewing=false; }
+}
+window.showBig=id=>{const it=items.find(i=>i.id===id); if(!it||!it.b64) return;
+  $("lbimg").src="data:image/jpeg;base64,"+it.b64; $("lb").style.display="flex";};
+async function processItem(it){
+  await ensurePreview(it);
+  if(!it.b64) return;                       // preview failed; the error is already shown on the row
+  it.status="working"; it.error=""; render();
+  log("AI: sending "+it.name);
+  try{
     let lastErr;
     for(let a=0;a<4;a++){
-      try{ const m=cleanMeta(parseJSON(await callAI(b64))); Object.assign(it,m); it.status="done"; lastErr=null; break; }
+      try{ const m=cleanMeta(parseJSON(await callAI(it.b64))); Object.assign(it,m); it.status="done"; lastErr=null; break; }
       catch(e){ lastErr=e; if(e.status===400||e.status===401||e.status===403||e.status===404) break;
+        log(`AI: retry ${a+1} for ${it.name}: ${e.message}`);
         await sleep(e.status===429?(8000*(a+1)):(2000*(a+1))); }
     }
     if(lastErr) throw lastErr;
+    log("AI: done "+it.name);
   }catch(e){ it.status="error"; it.error=e.message||String(e);
-    if(/failed to fetch|networkerror/i.test(it.error)) it.error="Network/CORS error - check internet and key; Grok often blocks browser calls, use Gemini."; }
+    if(/failed to fetch|networkerror/i.test(it.error)) it.error="Network/CORS error - check internet and key; Grok often blocks browser calls, use Gemini.";
+    log(`AI: FAILED ${it.name}: ${it.error}`); }
   render();
 }
 async function run(only){
   if(running) return;
   if(!$("apikey").value.trim()){alert("Paste your API key first.");return}
   running=true; stopFlag=false; setButtons();
-  const queue=items.filter(i=>only?i.status==="error"&&i.previewFile:i.status==="queued");
-  queue.forEach(i=>{if(i.status==="error")i.status="queued"});
+  const queue=items.filter(i=>only?i.status==="error":(i.status==="queued"||i.status==="loading"));
+  queue.forEach(i=>{if(i.status==="error"){i.status="queued"; if(!i.b64) i.pp=null;}});
   const conc=Math.max(1,Math.min(8,+$("conc").value||1)), delay=Math.max(0,+$("delay").value||0)*1000;
   let idx=0;
   async function worker(){
@@ -333,12 +412,16 @@ $("csv").onclick=()=>{
 
 // ---------- UI
 function setButtons(){
-  const queued=items.some(i=>i.status==="queued"), failed=items.some(i=>i.status==="error"&&i.previewFile), done=items.some(i=>i.status==="done");
-  $("go").disabled=running||!queued; $("retry").disabled=running||!failed;
+  const ready=items.some(i=>i.status==="queued"||i.status==="loading"), failed=items.some(i=>i.status==="error"), done=items.some(i=>i.status==="done");
+  $("go").disabled=running||!ready; $("retry").disabled=running||!failed;
   $("stop").disabled=!running; $("csv").disabled=!done;
   const nd=items.filter(i=>i.status==="done").length, ne=items.filter(i=>i.status==="error").length;
   $("bar").max=items.length||1; $("bar").value=nd+ne;
-  $("stat").textContent=items.length?`${nd} done, ${ne} failed, ${items.length} total`:"";
+  $("stat").textContent=items.length?`AI: ${nd} done, ${ne} failed, ${items.length} total`:"";
+  const prep=items.filter(i=>i.b64).length, pf=items.filter(i=>i.status==="error"&&!i.b64).length;
+  $("prow").style.display=items.length?"flex":"none";
+  $("pbar").max=items.length||1; $("pbar").value=prep+pf;
+  $("pstat").textContent=`${prep}/${items.length} previews ready`+(pf?`, ${pf} failed`:"");
 }
 const esc=s=>String(s).replace(/[&<>"]/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]));
 function render(){
@@ -348,9 +431,10 @@ function render(){
   if(document.activeElement&&document.activeElement.closest&&document.activeElement.closest("#rows")&&!running) return;
   $("rows").innerHTML=items.map(it=>{
     const kwN=it.keywords.length, tl=it.title.length;
-    const st=it.status==="done"?'<span class="status-ok">done</span>':it.status==="error"?`<span class="status-err" title="${esc(it.error)}">failed</span><div class="small mute">${esc(it.error).slice(0,90)}</div>`:`<span class="badge">${it.status}</span>`;
+    const STAGE={loading:"making preview...",queued:"preview ready",working:"asking AI..."};
+    const st=it.status==="done"?'<span class="status-ok">done</span>':it.status==="error"?`<span class="status-err" title="${esc(it.error)}">failed</span><div class="small mute">${esc(it.error).slice(0,160)}</div>`:`<span class="badge">${STAGE[it.status]||it.status}</span>`;
     return `<tr data-id="${it.id}">
-      <td>${it.previewUrl?`<img src="${it.previewUrl}">`:'<div style="width:72px;height:72px;background:#eee;border-radius:6px"></div>'}<div class="fn">${esc(outName(it))}</div></td>
+      <td>${it.previewUrl?`<img src="${it.previewUrl}" title="Click to enlarge" onclick="showBig('${it.id}')">`:`<div class="ph">${it.status==="error"?"no preview":"making preview..."}</div>`}<div class="fn">${esc(outName(it))}</div></td>
       <td><textarea data-f="title">${esc(it.title)}</textarea><div class="count ${tl>MAX_TITLE?"bad":""}">${tl}/${MAX_TITLE}</div></td>
       <td><textarea data-f="kw" style="min-height:96px">${esc(it.keywords.join(", "))}</textarea><div class="count ${kwN>MAX_KW||(kwN&&kwN<8)?"bad":""}">${kwN}/${MAX_KW}</div></td>
       <td><select data-f="cat">${Object.entries(CATS).map(([k,v])=>`<option value="${k}" ${+k===it.cat?"selected":""}>${k} - ${v}</option>`).join("")}</select></td>
